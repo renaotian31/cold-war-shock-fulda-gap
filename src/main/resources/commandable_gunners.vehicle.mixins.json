@@ -1,0 +1,23 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "cn.blockforge.generated.commandablegunners.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "plugin": "cn.blockforge.generated.commandablegunners.NatoMaterialMixinPlugin",
+  "mixins": [
+    "FormationRulesMixin", "FormationGroupRuleMixin", "TrenchCancelMixin",
+    "CoverShotMixin", "CoverShotMixin$Gun",
+    "EngineerWorkMixin", "EngineerWorkMixin$Workers", "EngineerWorkMixin$Placement", "IronSledgehammerMixin", "IronSledgehammerMixin$Combat",
+    "HelipadMixin", "HelipadMixin$Workshop", "HelipadMixin$Placement", "HelipadMixin$PadBlocks", "HelipadMixin$WorkshopAccess", "BuildingRosterNetworkMixin", "HelipadMixin$Worksite", "HelipadMixin$Queue", "HelipadMixin$Aircraft",
+    "RetiredSystemsMixin", "RetiredSystemsMixin$Book", "RetiredSystemsMixin$Network", "RetiredSystemsMixin$Commands",
+    "RetiredTownChestMixin", "RetiredTownChestMixin$Town", "RetiredTownChestMixin$Fortress", "NatoResourceDepotMixin",
+    "RetiredResearchMixin", "RetiredResearchMixin$Sites", "RetiredResearchMixin$Altars", "RetiredResearchMixin$Camp",
+    "RetiredResearchMixin$Table", "RetiredResearchMixin$Buffs", "RetiredResearchMixin$Shop",
+    "AdvisorTutorialMixin", "PolicyEventMixin", "SpecialEventMixin", "SpecialEventMixin$Table",
+    "StorySideEventsMixin$Visit", "StorySideEventsMixin$Joint", "StorySideEventsMixin$Lords",
+    "StorySideEventsMixin$Jae", "StorySideEventsMixin$Arrest", "StorySideEventsMixin$NightVisit", "StorySideEventsMixin$Sacrifice",
+    "NatoBarracksQueueMixin$Birth", "RotorUnloadCommandMixin", "RotorPassengerKeyMixin", "GroundPatrolGoalAccess",
+    "GroundFacingMixin", "GroundWaypointMixin$Patrol", "GroundWaypointMixin$Formation", "GroundWaypointMixin$SurfaceMove",
+    "WarsawTierNameMixin", "WarsawBuildEntryMixin", "NatoCommandCompletionMixin",  "MarchPaceMixin", "AttackOrderMixin", "StaffAttackMixin", "MarchPursuitMixin", "RecordMoveMixin", "RecordPatrolMixin", "RecordAttackMoveMixin", "RecordMountMixin", "RecordOrdersMixin", "RecordFollowMixin", "MountedHandsMixin", "VehicleDriverMixin", "VehicleDeploymentMixin", "DismountSelectedMixin", "EntityDismountMixin", "GroundMoveCommandMixin", "GroundWaypointMixin", "RotorBoardingMixin", "RotorBoardingFollowMixin", "VisceralDisarmMixin", "VisceralHelmetCoverageMixin", "NatoTownCenterMixin", "NatoLayoutMixin", "NatoLayoutMixin$UtilityProduction", "NatoFactoryMixin", "NatoFactoryPlacementMixin", "NatoFactoryProductionMixin", "NatoWarCrewAccess", "NatoAirportFootprintMixin", "NatoHangarMixin", "WarsawBuildingMixin", "WarsawBuildingMixin$Completion", "NatoBuildingPrerequisiteMixin", "NatoBarracksProductionMixin", "NatoBarracksProductionMixin$Menu", "NatoPopulationAccess", "NatoBarracksQueueMixin", "NatoBarracksPlacementMixin", "NatoSupplyMaterialMixin", "NatoSupplyEconomyMixin", "NatoSupplyEconomyMixin$StrongholdLabel", "NatoBuildCostsMixin", "NatoLegacyBuildGatesMixin", "NatoLegacyBuildGatesMixin$BalanceGate", "NatoTrainingProgressMixin", "NatoSpawnClearanceMixin", "NatoTrainingProgressMixin$TrainingToken", "NatoBarracksRallyMixin", "NatoVehiclePaintMixin", "NatoVehicleCrateLoadMixin"],
+  "injectors": {"defaultRequire": 1}
+}

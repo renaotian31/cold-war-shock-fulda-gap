@@ -1,0 +1,134 @@
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.tree.ClassNode
+import org.objectweb.asm.tree.FieldInsnNode
+import org.objectweb.asm.tree.LdcInsnNode
+import org.objectweb.asm.tree.MethodInsnNode
+import org.objectweb.asm.tree.VarInsnNode
+import java.util.zip.ZipFile
+
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'org.ow2.asm:asm-tree:9.7.1' }
+}
+
+// 将已有防御实现作为内部代码和资源使用，而不是再加载一个 Forge 模组。
+// 保留原有资源路径、网络通道和注册编号，旧世界中的建筑/物品仍使用相同编号。
+def defenseSource = file('libs/entity_walls.jar')
+def defenseOutput = layout.buildDirectory.dir('defense-runtime')
+def prefix = 'cn/blockforge/generated/entity_walls/'
+def owner = 'commandable_gunners'
+def legacy = 'entity_walls'
+
+tasks.register('prepareDefenseRuntime') {
+    inputs.file(defenseSource)
+    inputs.dir('src/main/resources')
+    inputs.file('scripts/defense_runtime.gradle')
+    outputs.dir(defenseOutput)
+    doLast {
+        def output = defenseOutput.get().asFile
+        delete output
+        output.mkdirs()
+        int entrypoints = 0
+        int subscriptions = 0
+        int removedTabs = 0
+        int configFiles = 0
+        int ownerLookups = 0
+
+        // 只替换明确用于 Forge 模组身份查找的字符串，不动同名的资源/存档编号。
+        def changeIdentity = { method, old, replacement ->
+            def literals = method.instructions.toArray().findAll { it instanceof LdcInsnNode && it.cst == old }
+            if (literals.size() != 1) throw new GradleException("Unexpected identity lookup in ${method.name}")
+            literals[0].cst = replacement
+            ownerLookups++
+        }
+        new ZipFile(defenseSource).withCloseable { archive ->
+            archive.entries().each { entry ->
+                String path = entry.name
+                if (entry.directory || path.startsWith('META-INF/') || path == 'pack.mcmeta'
+                        || path == 'entity_walls_logo.png' || path == prefix + 'ModTabs.class') return
+                // 主模组已有的贴图和语言覆盖优先；语言表在 processResources 中合并。
+                if (file('src/main/resources/' + path).isFile()) return
+                byte[] bytes = archive.getInputStream(entry).withCloseable { it.bytes }
+                if (path.endsWith('.class')) {
+                    def node = new ClassNode()
+                    new ClassReader(bytes).accept(node, 0)
+                    boolean modified = false
+                    for (def annotations : [node.visibleAnnotations, node.invisibleAnnotations]) {
+                        if (annotations == null) continue
+                        def iterator = annotations.iterator()
+                        while (iterator.hasNext()) {
+                            def annotation = iterator.next()
+                            if (annotation.desc == 'Lnet/minecraftforge/fml/common/Mod;') {
+                                if (node.name != prefix + 'GeneratedMod') throw new GradleException('Unexpected defense mod entrypoint')
+                                iterator.remove()
+                                entrypoints++
+                                modified = true
+                            } else if (annotation.desc == 'Lnet/minecraftforge/fml/common/Mod$EventBusSubscriber;') {
+                                int index = annotation.values.indexOf('modid')
+                                if (index < 0 || annotation.values[index + 1] != legacy) throw new GradleException("Unexpected event subscriber: ${node.name}")
+                                annotation.values[index + 1] = owner
+                                subscriptions++
+                                modified = true
+                            }
+                        }
+                    }
+                    if (node.name == prefix + 'GeneratedMod') {
+                        def ctor = node.methods.find { it.name == '<init>' && it.desc == '()V' }
+                        def field = ctor.instructions.toArray().find { it instanceof FieldInsnNode && it.owner == prefix + 'ModTabs' && it.name == 'CREATIVE_TABS' }
+                        if (field == null) throw new GradleException('Missing defense tab registration')
+                        // 中间可能有标签和行号；只移除这条注册指令的三个有效操作。
+                        def nextCode = { insn ->
+                            def next = insn.next
+                            while (next != null && next.opcode < 0) next = next.next
+                            next
+                        }
+                        def load = nextCode(field)
+                        def call = nextCode(load)
+                        if (!(load instanceof VarInsnNode) || load.opcode != Opcodes.ALOAD || load.var != 1
+                                || !(call instanceof MethodInsnNode) || call.owner != 'net/minecraftforge/registries/DeferredRegister'
+                                || call.name != 'register' || call.desc != '(Lnet/minecraftforge/eventbus/api/IEventBus;)V') {
+                            throw new GradleException('Unexpected defense tab registration instructions')
+                        }
+                        [field, load, call].each { ctor.instructions.remove(it) }
+                        removedTabs++
+                        def log = node.methods.find { it.name == 'logDependencyVersions' }
+                        changeIdentity(log, legacy, owner)
+                        modified = true
+                    } else if (node.name == prefix + 'WallConfig') {
+                        // 配置归主模组管理，但沿用旧配置文件名，避免玩家设置重置。
+                        def register = node.methods.find { it.name == 'register' && it.desc == '()V' }
+                        def calls = register.instructions.toArray().findAll { it instanceof MethodInsnNode && it.owner == 'net/minecraftforge/fml/ModLoadingContext' && it.name == 'registerConfig' }
+                        if (calls.size() != 2) throw new GradleException('Unexpected defense configuration registration')
+                        calls.eachWithIndex { call, i ->
+                            if (call.desc != '(Lnet/minecraftforge/fml/config/ModConfig$Type;Lnet/minecraftforge/fml/config/IConfigSpec;)V') throw new GradleException('Unexpected config signature')
+                            register.instructions.insertBefore(call, new LdcInsnNode(i == 0 ? 'entity_walls-common.toml' : 'entity_walls-client.toml'))
+                            call.desc = '(Lnet/minecraftforge/fml/config/ModConfig$Type;Lnet/minecraftforge/fml/config/IConfigSpec;Ljava/lang/String;)V'
+                            configFiles++
+                        }
+                        modified = true
+                    } else if (node.name == prefix + 'ModNetwork') {
+                        changeIdentity(node.methods.find { it.name == 'handleConfigChange' }, legacy, owner)
+                        modified = true
+                    } else if (node.name == prefix + 'client/LordAppearancePack') {
+                        changeIdentity(node.methods.find { it.name == 'bundledAsset' }, legacy, owner)
+                        modified = true
+                    }
+                    if (modified) {
+                        def writer = new ClassWriter(ClassWriter.COMPUTE_MAXS)
+                        node.accept(writer)
+                        bytes = writer.toByteArray()
+                    }
+                }
+                def dest = new File(output, path)
+                dest.parentFile.mkdirs()
+                dest.bytes = bytes
+            }
+        }
+        if (entrypoints != 1 || subscriptions == 0 || removedTabs != 1 || configFiles != 2 || ownerLookups != 3) {
+            throw new GradleException('Defense runtime integration incomplete')
+        }
+        logger.lifecycle("Defense runtime: ${subscriptions} event subscribers now belong to ${owner}; independent mod entry and creative tab removed.")
+    }
+}

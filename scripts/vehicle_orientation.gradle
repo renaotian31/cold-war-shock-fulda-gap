@@ -1,0 +1,99 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+// 这些手工导出的多边形直接沿用了 Blockbench 的 X 坐标；两套游戏加载器都会再反转 X。
+// 原生 Bedrock 方块模型已用游戏坐标，MI-8 的文字也已单独修好，都不要走这一步。
+def importedMeshes = [
+        'm60a3', 'm113', 'nato_aavp', 'nato_hmmwv', 'nato_hmmwv_m2', 'nato_hmmwv_tow',
+        'nato_huey', 'nato_littlebird', 'warsaw_mi24', 'warsaw_bmp1p', 'warsaw_bmp2',
+        'warsaw_bmp3', 'warsaw_btr80', 'warsaw_t72b3m', 'warsaw_uaz', 'warsaw_uaz_dshka', 'warsaw_uaz_spg9'
+]
+
+def flipX = { value ->
+    if (value instanceof List && value.size() == 3 && value.every { it instanceof Number } && value[0] != 0) {
+        value[0] = -value[0]
+    }
+}
+
+def orientGeometry = { doc ->
+    doc['minecraft:geometry'].each { geometry ->
+        def renamed = [:]
+        geometry.bones.each { bone ->
+            assert !bone.containsKey('cubes') && !bone.containsKey('rotation') : bone.name
+            flipX(bone.pivot)
+            // 加载器按名称分配左右轮和履带的速度，反转后仍要让名称对应物理侧。
+            def sided = bone.name =~ /^(wheel|trackAnchor|trackMov|trackRot)[LR](.*)$/
+            if (sided.matches() && bone.pivot[0] != 0) {
+                renamed[bone.name] = sided.group(1) + (bone.pivot[0] > 0 ? 'L' : 'R') + sided.group(2)
+            }
+            def mesh = bone.poly_mesh
+            if (mesh != null) {
+                mesh.positions.each(flipX)
+                mesh.normals.each(flipX)
+                // 反转绕序以保持面朝外；固定第一个顶点，保留原来的拆面对角线和每角贴图坐标。
+                mesh.polys = mesh.polys.collect { face -> [face[0]] + face.subList(1, face.size()).reverse() }
+            }
+        }
+        geometry.bones.each { bone ->
+            bone.name = renamed.getOrDefault(bone.name, bone.name)
+            if (renamed.containsKey(bone.parent)) bone.parent = renamed[bone.parent]
+        }
+        assert geometry.bones.collect { it.name }.toSet().size() == geometry.bones.size()
+    }
+}
+
+// 只动模型上的横向点位，不碰包围盒尺寸、操控灵敏度或数值配置。
+def singleOffsets = ['TurretPos', 'BarrelPos', 'PassengerWeaponStationPos', 'PassengerWeaponStationBarrelPos',
+                     'Position', 'ZoomPosition', 'AircraftCameraPos', 'ThirdPersonCameraPos',
+                     'ShootPositionForHud', 'Direction', 'ZoomDirection'] as Set
+def offsetLists = ['TerrainCompat', 'Positions', 'Directions'] as Set
+def orientProfile
+orientProfile = { node ->
+    if (node instanceof Map) {
+        node.each { key, value ->
+            if (key in singleOffsets) flipX(value)
+            else if (key in offsetLists && value instanceof List) value.each(flipX)
+            else orientProfile(value)
+        }
+    } else if (node instanceof List) {
+        node.each(orientProfile)
+    }
+}
+
+def sourceRoot = file('src/main/resources')
+def modelsRoot = 'assets/commandable_gunners'
+def vehicleData = 'data/commandable_gunners/sbw/vehicles'
+tasks.named('processResources') {
+    inputs.property('meshOrientationVehicles', importedMeshes)
+    inputs.files(importedMeshes.collectMany { id ->
+        [new File(sourceRoot, "${modelsRoot}/models/bedrock/vehicle/${id}.geo.json"),
+         new File(sourceRoot, "${vehicleData}/${id}.json")]
+    })
+    doLast {
+        def json = new JsonSlurper()
+        def writeOutput = { relative, data ->
+            def output = new File(destinationDir, relative)
+            output.parentFile.mkdirs()
+            output.setText(JsonOutput.toJson(data) + '\n', 'UTF-8')
+        }
+        importedMeshes.each { id ->
+            def modern = "${modelsRoot}/models/bedrock/vehicle/${id}.geo.json"
+            def profilePath = "${vehicleData}/${id}.json"
+            // 从源文件重算，不反复修改已处理过的副本；原始模型和预览资源保持不变。
+            def doc = json.parse(new File(sourceRoot, modern), 'UTF-8')
+            orientGeometry(doc)
+            writeOutput(modern, doc)
+            doc['minecraft:geometry'].each { it.bones.each { bone -> bone.remove('poly_mesh') } }
+            writeOutput("${modelsRoot}/geo/${id}.geo.json", doc)
+
+            def profile = json.parse(new File(sourceRoot, profilePath), 'UTF-8')
+            orientProfile(profile)
+            profile.OBB.each { box ->
+                if (box.Part in ['WheelLeft', 'WheelRight'] && box.Position[0] != 0) {
+                    box.Part = box.Position[0] > 0 ? 'WheelLeft' : 'WheelRight'
+                }
+            }
+            writeOutput(profilePath, profile)
+        }
+    }
+}

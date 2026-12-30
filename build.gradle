@@ -1,0 +1,91 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.util.zip.ZipFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+plugins { id 'java'; id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+version = '1.0.0-r301'
+
+// 第三方文件由开发者自行取得；不要将它们提交到公开仓库。
+def requiredJars = ['hyw.jar', 'superbwarfare.jar', 'player-animation-lib-forge-1.0.2-rc1_1.20.jar', 'entity_walls.jar']
+def missingJars = requiredJars.findAll { !file("libs/$it").isFile() }
+if (missingJars) {
+    throw new GradleException("缺少构建依赖：${missingJars.join('、')}。请先按 libs/README.md 将这些文件放进 libs/ 再重新导入工程。")
+}
+
+// 只在编译时使用《卓越前线》已经提供的渲染库，不重复打包。
+def vehicleRenderDeps = tasks.register('extractVehicleRenderDeps', Copy) {
+    from(zipTree('libs/superbwarfare.jar')) {
+        include 'META-INF/jarjar/geckolib-forge-1.20.1-4.4.6.jar',
+                'META-INF/jarjar/simplebedrockmodel-2.5.1-forge-mc1.20.1.jar'
+        eachFile { path = name }
+        includeEmptyDirs = false
+    }
+    into layout.buildDirectory.dir('compile-deps')
+}
+def vehiclePoseDeps = tasks.register('extractVehiclePoseDeps', Copy) {
+    dependsOn vehicleRenderDeps
+    from({ zipTree(layout.buildDirectory.file('compile-deps/simplebedrockmodel-2.5.1-forge-mc1.20.1.jar').get().asFile) }) {
+        include 'META-INF/jarjar/mae-1.1.4.jar'
+        eachFile { path = name }
+        includeEmptyDirs = false
+    }
+    into layout.buildDirectory.dir('pose-deps')
+}
+group = 'cn.blockforge.generated.commandablegunners'
+base { archivesName = 'commandable_gunners' }
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+minecraft { mappings channel: 'official', version: '1.20.1' }
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.20.1-47.4.0'
+    compileOnly files('libs/hyw.jar', 'libs/superbwarfare.jar', 'libs/player-animation-lib-forge-1.0.2-rc1_1.20.jar')
+    // 编译也只使用去掉独立模组入口后的内部实现。
+    compileOnly files(layout.buildDirectory.dir('defense-runtime')).builtBy('prepareDefenseRuntime')
+    compileOnly files(layout.buildDirectory.file('pose-deps/mae-1.1.4.jar')).builtBy(vehiclePoseDeps)
+    compileOnly files(layout.buildDirectory.file('compile-deps/geckolib-forge-1.20.1-4.4.6.jar'),
+            layout.buildDirectory.file('compile-deps/simplebedrockmodel-2.5.1-forge-mc1.20.1.jar')).builtBy(vehicleRenderDeps)
+}
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+apply from: 'scripts/vehicle_orientation.gradle'
+apply from: 'scripts/defense_runtime.gradle'
+processResources {
+    into('META-INF') { from 'LICENSE', 'THIRD_PARTY.md' }
+    // 使用依赖提供的原资源，不在成品里再次分发旧副本。
+    exclude 'assets/commandable_gunners/textures/entity/rifleman.png',
+            'assets/commandable_gunners/textures/item/iron_sledgehammer.png',
+            'assets/commandable_gunners/models/item/iron_sledgehammer_base.json'
+    def props = [mod_id: 'commandable_gunners', mod_name: 'Cold War Shock: Fulda Gap', mod_version: project.version,
+                 minecraft_version: '1.20.1', forge_version: '47.4.0']
+    inputs.properties props
+    filteringCharset = 'UTF-8'
+    filesMatching('META-INF/mods.toml') { expand props }
+    // 防御代码及资源直接进入主模组，不打包旧模组描述或嵌套 JAR。
+    from(tasks.named('prepareDefenseRuntime'))
+    inputs.file('libs/entity_walls.jar')
+    // T-80BVM 的两个版本都使用已经按游戏坐标制作的方块模型。
+    def t80Model = file('src/main/resources/assets/commandable_gunners/models/bedrock/vehicle/warsaw_t80bvm.geo.json')
+    inputs.file(t80Model)
+    doLast {
+        def root = destinationDir.toPath()
+        def legacyGeo = root.resolve('assets/commandable_gunners/geo/' + t80Model.name)
+        Files.createDirectories(legacyGeo.parent)
+        Files.copy(t80Model.toPath(), legacyGeo, StandardCopyOption.REPLACE_EXISTING)
+
+        // 旧资源与本模组的名称覆盖合并成唯一一份语言表。
+        new ZipFile(file('libs/entity_walls.jar')).withCloseable { archive ->
+            ['zh_cn', 'en_us'].each { lang ->
+                def path = "assets/entity_walls/lang/${lang}.json"
+                def translations = archive.getInputStream(archive.getEntry(path)).withCloseable {
+                    new JsonSlurper().parse(it, 'UTF-8')
+                }
+                translations.putAll(new JsonSlurper().parseText(Files.readString(root.resolve(path))))
+                Files.writeString(root.resolve(path), JsonOutput.toJson(translations))
+            }
+        }
+    }
+}
+jar {
+    manifest.attributes('MixinConfigs': 'entity_walls.common.mixins.json,entity_walls.client.mixins.json,entity_walls.hyw.mixins.json,commandable_gunners.client.mixins.json,commandable_gunners.vehicle.mixins.json')
+}
+jar.finalizedBy('reobfJar')
